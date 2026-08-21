@@ -633,6 +633,7 @@ let data={
   settings:DB.get('settings',null)
 };
 function persist(){
+  _rev++; DB.set('rev',_rev); // 本地每次保存版本号+1，用于云端回拉时的"版本守卫"
   DB.set('records',data.records);DB.set('stores',data.stores);
   DB.set('categories',data.categories);DB.set('templates',data.templates);
   DB.set('views',data.views);DB.set('recon',data.recon);
@@ -1634,14 +1635,14 @@ function setSync(state,detail){ // 'sync' | 'cloud' | 'off' | 'err'
   el.title= detail ? ('云端同步异常：'+detail+'（点此查看/重设）') : '点击设置云端同步（Supabase）';
 }
 function cloudHeaders(){return {'Content-Type':'application/json','apikey':Cloud.key,'Authorization':'Bearer '+Cloud.key};}
-let _cloudSaving=false,_cloudDirty=false;
+let _cloudSaving=false,_cloudDirty=false,_rev=DB.get('rev',0);
 function cloudSave(){
   if(!Cloud.ready){setSync('off');return;}
   if(_cloudSaving){_cloudDirty=true;return;} // 串行化：避免并发写入导致 409 主键冲突
   _cloudSaving=true;
   setSync('sync');
   // 同步账目数据 + 管理员密码/版本(pwd,pwdVer)；登录态(admin)仅存本机；用户自定义背景(bg)不上云
-  const payload={records:data.records,stores:data.stores,categories:data.categories,templates:data.templates,views:data.views,recon:data.recon,settings:data.settings,pwd:DB.get('pwd','0000'),pwdVer:DB.get('pwdVer',1)};
+  const payload={records:data.records,stores:data.stores,categories:data.categories,templates:data.templates,views:data.views,recon:data.recon,settings:data.settings,pwd:DB.get('pwd','0000'),pwdVer:DB.get('pwdVer',1),rev:_rev};
   fetch(Cloud.url+'/rest/v1/'+Cloud.table+'?on_conflict=id',{
     method:'POST',
     headers:cloudHeaders(),
@@ -1656,7 +1657,7 @@ function cloudSave(){
     .finally(()=>{ _cloudSaving=false; if(_cloudDirty){_cloudDirty=false;cloudSave();} });
 }
 function cloudPatch(){
-  const payload={records:data.records,stores:data.stores,categories:data.categories,templates:data.templates,views:data.views,recon:data.recon,settings:data.settings,pwd:DB.get('pwd','0000'),pwdVer:DB.get('pwdVer',1)};
+  const payload={records:data.records,stores:data.stores,categories:data.categories,templates:data.templates,views:data.views,recon:data.recon,settings:data.settings,pwd:DB.get('pwd','0000'),pwdVer:DB.get('pwdVer',1),rev:_rev};
   return fetch(Cloud.url+'/rest/v1/'+Cloud.table+'?id=eq.'+Cloud.rowId,{
     method:'PATCH',
     headers:cloudHeaders(),
@@ -1673,10 +1674,16 @@ function cloudLoad(silent){
     .then(rows=>{
       if(rows&&rows.length&&rows[0].payload){
         const p=rows[0].payload;
+        // 版本守卫：若云端比本地更旧，说明本地刚改过（如刚导入），不要覆盖，改为把本地较新数据重新上传
+        if(typeof p.rev==='number' && p.rev < _rev){
+          if(!silent)setSync('cloud');
+          return cloudSave();
+        }
         data.records=p.records;data.stores=p.stores;data.categories=p.categories;
         data.templates=p.templates;data.views=p.views;data.recon=p.recon;data.settings=p.settings;
         if(p.pwd!==undefined)DB.set('pwd',p.pwd);
         if(p.pwdVer!==undefined)DB.set('pwdVer',p.pwdVer);
+        if(typeof p.rev==='number'){_rev=p.rev;DB.set('rev',_rev);}
         applyPwdVer();
         updateAdminUI();
       }
